@@ -929,7 +929,7 @@ test_data <- test_data %>%
 cat("Calculating survey-weighted risk threshold...\n")
 
 test_design <- svydesign(ids = ~1, weights = ~PWEIGHT, data = test_data)
-risk_threshold_result <- svyquantile(~prob_insecure, test_design, quantiles = 0.80)
+risk_threshold_result <- svyquantile(~prob_insecure, test_design, quantiles = 0.70)
 
 if (is.matrix(risk_threshold_result)) {
   risk_threshold <- as.numeric(risk_threshold_result[1, 1])
@@ -939,7 +939,7 @@ if (is.matrix(risk_threshold_result)) {
   risk_threshold <- as.numeric(risk_threshold_result[1])
 }
 
-unweighted_70 <- quantile(prob_insecure, 0.80)
+unweighted_70 <- quantile(prob_insecure, 0.70)
 
 cat(sprintf("  Survey-weighted 70th percentile: %.4f\n", risk_threshold))
 cat(sprintf("  Unweighted 70th percentile: %.4f\n", unweighted_70))

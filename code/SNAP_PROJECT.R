@@ -838,20 +838,27 @@ cat("\n" %+% strrep("=", 80) %+% "\n")
 cat("STEP 8: ASSISTANCE PROGRAM IDENTIFICATION\n")
 cat(strrep("=", 80) %+% "\n\n")
 
+# December codebook: FDBENEFIT1 is SNAP, FDBENEFIT2 is WIC,
+# FDBENEFIT3 is free/reduced-price school meals, and FDBENEFIT4 is
+# full-price school meals. Only assistance programs and free-food receipt
+# are included; full-price school meals are not treated as assistance.
+assistance_items <- c("FDBENEFIT1", "FDBENEFIT2", "FDBENEFIT3", "FREEFOOD")
 test_data <- test_data %>%
   dplyr::mutate(
-    receives_any_assistance = as.numeric(
-      (FDBENEFIT1 == "Yes") | (FDBENEFIT2 == "Yes") | (FDBENEFIT3 == "Yes") |
-        (FDBENEFIT4 == "Yes") | (FREEFOOD == "Yes")
+    any_assistance_yes = dplyr::if_any(dplyr::all_of(assistance_items), ~ !is.na(.x) & .x == "Yes"),
+    any_assistance_missing = dplyr::if_any(dplyr::all_of(assistance_items), is.na),
+    receives_any_assistance = dplyr::case_when(
+      any_assistance_yes ~ 1,
+      any_assistance_missing ~ NA_real_,
+      TRUE ~ 0
     ),
-    receives_any_assistance = if_else(is.na(receives_any_assistance), 0, receives_any_assistance),
-    assistance_status = case_when(
+    assistance_status = dplyr::case_when(
       risk_flag == 0 ~ "Not High-Risk",
-      risk_flag == 1 & receives_any_assistance == 1 ~ "Captured (High-Risk + Assistance)",
-      risk_flag == 1 & receives_any_assistance == 0 ~ "MISSED (High-Risk + No Assistance)"
+      risk_flag == 1 & any_assistance_yes ~ "High-Risk + Affirmative Assistance",
+      risk_flag == 1 & !any_assistance_yes & any_assistance_missing ~ "High-Risk + Incomplete Assistance Status",
+      risk_flag == 1 & !any_assistance_yes & !any_assistance_missing ~ "High-Risk + No Reported Assistance"
     ),
-    num_programs = rowSums(dplyr::select(., FDBENEFIT1, FDBENEFIT2, FDBENEFIT3, 
-                                         FDBENEFIT4, FREEFOOD) == "Yes", na.rm = TRUE)
+    num_programs = rowSums(dplyr::select(., dplyr::all_of(assistance_items)) == "Yes", na.rm = TRUE)
   )
 
 cat("Summary of Assistance Status:\n")
@@ -871,7 +878,7 @@ print(assistance_summary)
 ####################################################################
 
 cat("\n\n" %+% strrep("=", 80) %+% "\n")
-cat("STEP 9: MISSED HIGH-RISK HOUSEHOLDS\n")
+cat("STEP 9: HIGH-RISK ASSISTANCE RESPONSE STATUS\n")
 cat(strrep("=", 80) %+% "\n\n")
 
 high_risk_data <- test_data %>% filter(risk_flag == 1)
@@ -907,16 +914,19 @@ table4_data <- test_data %>%
     unweighted_n = n(),
     pct_population = 100 * sum(PWEIGHT) / sum(test_data$PWEIGHT),
     mean_risk = mean(prob_insecure),
-    pct_assistance = 100 * sum(receives_any_assistance) / n(),
+    pct_assistance = 100 * sum(receives_any_assistance == 1, na.rm = TRUE) / n(),
     .groups = "drop"
   ) %>%
   dplyr::mutate(
     Group = dplyr::case_when(
       assistance_status == "Not High-Risk" ~ "Not High-Risk",
-      assistance_status == "Captured (High-Risk + Assistance)" ~ "High-Risk + Assistance",
-      assistance_status == "MISSED (High-Risk + No Assistance)" ~ "High-Risk + No Assistance"
+      assistance_status == "High-Risk + Affirmative Assistance" ~ "High-Risk + Affirmative Assistance",
+      assistance_status == "High-Risk + Incomplete Assistance Status" ~ "High-Risk + Incomplete Assistance Status",
+      assistance_status == "High-Risk + No Reported Assistance" ~ "High-Risk + No Reported Assistance"
     ),
-    Group = factor(Group, levels = c("Not High-Risk", "High-Risk + Assistance", "High-Risk + No Assistance"))
+    Group = factor(Group, levels = c("Not High-Risk", "High-Risk + Affirmative Assistance",
+                                    "High-Risk + Incomplete Assistance Status",
+                                    "High-Risk + No Reported Assistance"))
   ) %>%
   dplyr::select(Group, weighted_n, pct_population, mean_risk, pct_assistance) %>%
   dplyr::arrange(Group)
@@ -1022,13 +1032,13 @@ cat("✓ Saved: assistance_status_detail.csv\n")
 
 # Missed households
 missed_households <- test_data %>%
-  dplyr::filter(assistance_status == "MISSED (High-Risk + No Assistance)") %>%
+  dplyr::filter(assistance_status == "High-Risk + Incomplete Assistance Status") %>%
   dplyr::select(SCRAMID, prob_insecure, PWEIGHT, all_of(predictors), num_programs) %>%
   dplyr::arrange(desc(prob_insecure))
 
 write_csv(missed_households,
-          file.path(results_dir, "missed_high_risk_households.csv"))
-cat("✓ Saved: missed_high_risk_households.csv\n")
+          file.path(results_dir, "high_risk_incomplete_assistance_status.csv"))
+cat("✓ Saved: high_risk_incomplete_assistance_status.csv\n")
 
 # Model summary
 sink(file.path(results_dir, "polr_survey_weighted_model_summary.txt"))
@@ -1062,10 +1072,12 @@ results_summary <- tibble(
     "Risk threshold (weighted 80th %ile)",
     "High-risk households (n)",
     "High-risk households (%)",
-    "Captured (high-risk + assistance)",
-    "Captured (%)",
-    "MISSED (high-risk + no assistance)",
-    "MISSED (%)",
+    "High-risk with affirmative assistance (n)",
+    "High-risk with affirmative assistance (%)",
+    "High-risk with incomplete assistance status (n)",
+    "High-risk with incomplete assistance status (%)",
+    "High-risk with no reported assistance and complete responses (n)",
+    "High-risk with no reported assistance and complete responses (%)",
     "Mean risk score",
     "Median risk score"
   ),
@@ -1076,10 +1088,12 @@ results_summary <- tibble(
     sprintf("%.4f", risk_threshold),
     nrow(high_risk_data),
     sprintf("%.1f%%", 100 * nrow(high_risk_data) / nrow(test_data)),
-    sum(high_risk_data$receives_any_assistance),
-    sprintf("%.1f%%", 100 * sum(high_risk_data$receives_any_assistance) / nrow(high_risk_data)),
-    sum(high_risk_data$receives_any_assistance == 0),
-    sprintf("%.1f%%", 100 * sum(high_risk_data$receives_any_assistance == 0) / nrow(high_risk_data)),
+    sum(high_risk_data$assistance_status == "High-Risk + Affirmative Assistance"),
+    sprintf("%.1f%%", 100 * mean(high_risk_data$assistance_status == "High-Risk + Affirmative Assistance")),
+    sum(high_risk_data$assistance_status == "High-Risk + Incomplete Assistance Status"),
+    sprintf("%.1f%%", 100 * mean(high_risk_data$assistance_status == "High-Risk + Incomplete Assistance Status")),
+    sum(high_risk_data$assistance_status == "High-Risk + No Reported Assistance"),
+    sprintf("%.1f%%", 100 * mean(high_risk_data$assistance_status == "High-Risk + No Reported Assistance")),
     sprintf("%.3f", mean(test_data$prob_insecure)),
     sprintf("%.3f", median(test_data$prob_insecure))
   )
@@ -1669,12 +1683,15 @@ cat(sprintf("2. High-Risk Population: %d households (%.1f%% of test sample)\n",
             100 * nrow(high_risk_data) / nrow(test_data)))
 
 cat(sprintf("3. Program Reach:\n"))
-cat(sprintf("   → Captured: %d households (%.1f%% of high-risk)\n",
-            sum(high_risk_data$receives_any_assistance),
-            100 * sum(high_risk_data$receives_any_assistance) / nrow(high_risk_data)))
-cat(sprintf("   → MISSED: %d households (%.1f%% of high-risk)\n\n",
-            sum(high_risk_data$receives_any_assistance == 0),
-            100 * sum(high_risk_data$receives_any_assistance == 0) / nrow(high_risk_data)))
+cat(sprintf("   → Affirmative assistance: %d respondents (%.1f%% of high-risk)\n",
+            sum(high_risk_data$assistance_status == "High-Risk + Affirmative Assistance"),
+            100 * mean(high_risk_data$assistance_status == "High-Risk + Affirmative Assistance")))
+cat(sprintf("   → Incomplete assistance status: %d respondents (%.1f%% of high-risk)\n",
+            sum(high_risk_data$assistance_status == "High-Risk + Incomplete Assistance Status"),
+            100 * mean(high_risk_data$assistance_status == "High-Risk + Incomplete Assistance Status")))
+cat(sprintf("   → No reported assistance, complete responses: %d respondents (%.1f%% of high-risk)\n\n",
+            sum(high_risk_data$assistance_status == "High-Risk + No Reported Assistance"),
+            100 * mean(high_risk_data$assistance_status == "High-Risk + No Reported Assistance")))
 
 cat("4. Model Fit:\n")
 cat(sprintf("   → Log-likelihood: %.2f\n", logLik(polr_model)))
@@ -1711,7 +1728,7 @@ cat("📋 PREDICTIONS & RESULTS:\n")
 cat(" 15. december_predictions_risk_classification.csv\n")
 cat(" 16. risk_stratification_summary.csv\n")
 cat(" 17. assistance_status_detail.csv\n")
-cat(" 18. missed_high_risk_households.csv\n")
+cat(" 18. high_risk_incomplete_assistance_status.csv\n")
 cat(" 19. calibration_category_summary.csv\n")
 cat(" 20. calibration_cumulative_summary.csv\n")
 cat(" 21. calibration_risk_decile_summary.csv\n")
